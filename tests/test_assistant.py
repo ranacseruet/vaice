@@ -923,7 +923,10 @@ def test_an_answer_that_arrives_after_a_stop_is_not_kept_the_last_result_is_the_
     speech = s.resp._browser_status().speech
     assert speech.startswith("the last browser task, open python.org and tell me the page title, was stopped ")
     assert BROWSE_ANSWER not in speech and not s.resp._browser_status().detail
-    assert ("browse", FINISHED) in tool_events(s.turn)  # the turn still records what the agent returned, as before
+    # the turn says the same: stopped, with no report in the chat and no outcome spoken (#165)
+    assert tool_events(s.turn)[-1] == ("browse", "stopped") and ("browse", FINISHED) not in tool_events(s.turn)
+    assert s.turn.reports == []
+    assert not any(BROWSE_ANSWER in text for text in spoken_requests(s.server))
 
     t = browsing(realtime, holds(threading.Event()))  # a stop the agent honours says the same
     assert t.agent.entered.wait(5)
