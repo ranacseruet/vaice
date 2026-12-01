@@ -1073,6 +1073,49 @@ def test_the_app_ending_makes_a_late_answer_a_stop(realtime):
     wait_until(browse_over)
 
     assert " was stopped " in s.resp._browser_status().speech
+    assert tool_events(s.turn)[-1] == ("browse", "stopped") and s.turn.reports == []  # the turn says the same (#165)
+
+
+@pytest.mark.parametrize("error", [BrowseDeclined(), BrowseError("the browser agent exited", "Sorry."),
+                                   RuntimeError("boom")])
+def test_a_task_that_fails_after_a_stop_is_recorded_as_stopped_and_says_nothing(realtime, error):
+    def fails_after_a_stop(agent, goal, stop, on_progress, on_ask, deadline_s):
+        while not stop():
+            time.sleep(0.005)
+        raise error
+
+    s = browsing(realtime, fails_after_a_stop)
+    assert s.agent.entered.wait(5)
+
+    assert s.resp.stop_task() is True
+    wait_until(browse_over)
+
+    assert " was stopped " in s.resp._browser_status().speech
+    assert tool_events(s.turn)[-1] == ("browse", "stopped")  # not declined or failed (#165)
+    assert spoken_requests(s.server) == []
+
+
+def test_a_failed_task_is_no_longer_running_while_its_sentence_is_said(realtime, monkeypatch):
+    saying, release = threading.Event(), threading.Event()
+
+    def fake_speak(url, timeout, max_tokens, outbox, turn, request, stop, generation):
+        if request != STARTED_REQUEST:
+            saying.set()
+            release.wait(5)
+
+    def failing(agent, goal, stop, on_progress, on_ask, deadline_s):
+        raise BrowseError("the browser agent exited", "Sorry, the browser stopped working.")
+
+    monkeypatch.setattr(assistant, "speak", fake_speak)
+    s = browsing(realtime, failing)
+    try:
+        assert saying.wait(3)
+        assert not s.resp.browsing()  # a new `browse` call is no clash while the failure is said
+        assert s.resp._browser_status().speech.startswith("the last browser task, open python.org and tell me the "
+                                                          "page title, failed ")
+    finally:
+        release.set()
+    wait_until(browse_over)
 
 
 def test_a_task_that_was_replaced_is_not_the_last_result(realtime):

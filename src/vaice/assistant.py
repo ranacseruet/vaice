@@ -204,7 +204,8 @@ def _browse(agent: BrowseAgent, confirmations: Confirmations, turn: Turn, name: 
     refusal or a failure as its fixed sentence, a stop (the Stop button, `stop_browsing`, "New conversation", the app
     ending) quietly. Takes only plain data, never the responder; `ended(outcome, answer)` says how the agent ended (the
     status, and the responder's last result) as soon as it has and returns how the task ended (a stop that came while
-    the agent still answered makes it stopped: no report, nothing said, #165), and `done` runs last, whatever happened.
+    the agent still answered or failed makes it stopped: recorded so, nothing said, #165), before anything is recorded
+    or said, and `done` runs last, whatever happened.
     The whole answer is also a report on the asking turn (the chat shows it)."""
 
     def stop() -> bool:
@@ -214,7 +215,7 @@ def _browse(agent: BrowseAgent, confirmations: Confirmations, turn: Turn, name: 
     # history, a question for the model to imitate (#127); the panel shows the step
     hooks = _BrowseHooks(confirmations, lambda request: say(request, stop, record=False), status, stop, epoch)
     begun = time.monotonic()
-    outcome, answer = browse_task.FAILED_KIND, ""
+    outcome, answer, error = browse_task.FAILED_KIND, "", None  # error: what the agent raised, if anything
     try:
         try:
             answer = agent.run(browse_task.goal_of(arguments), stop=stop, on_progress=hooks.progress,
@@ -222,32 +223,32 @@ def _browse(agent: BrowseAgent, confirmations: Confirmations, turn: Turn, name: 
             outcome = browse_task.FINISHED
         except BrowseStopped:
             outcome = browse_task.STOPPED_KIND
-            log.info("browse stopped after %.1fs", time.monotonic() - begun)
-            turn.add_tool_event(name, arguments, "stopped")
-            return
         except BrowseError as exc:  # a refusal too: its sentence is `Okay, I stopped there.`
-            outcome = browse_task.DECLINED if isinstance(exc, BrowseDeclined) else browse_task.FAILED_KIND
-            log.warning("browse ended after %.1fs: %s", time.monotonic() - begun, exc)
-            turn.add_tool_event(name, arguments, "declined" if isinstance(exc, BrowseDeclined) else f"failed: {exc}")
-            say(SAY.format(text=exc.spoken), stop)
-            return
+            outcome, error = browse_task.DECLINED if isinstance(exc, BrowseDeclined) else browse_task.FAILED_KIND, exc
         except Exception as exc:  # noqa: BLE001 - nothing escapes a daemon thread; the agent never raises other things
-            log.warning("browse failed after %.1fs: %s", time.monotonic() - begun, type(exc).__name__)
-            turn.add_tool_event(name, arguments, f"failed: {type(exc).__name__}")
-            say(SAY.format(text=browse_task.FAILED), stop)
-            return
+            error = exc
         finally:
-            # the agent is done: not "running" any more, so a new `browse` call is no clash
+            # the agent is done: not "running" any more, so a new `browse` call is no clash; a stop that came meanwhile
+            # makes it stopped, whatever the agent returned or raised, and the turn says what the status says (#165)
             outcome = ended(outcome, answer)
-        if outcome == browse_task.STOPPED_KIND:  # stopped while the agent answered: dropped, as the status says
-            log.info("browse stopped after %.1fs, its answer dropped", time.monotonic() - begun)
+        took = time.monotonic() - begun
+        if outcome == browse_task.STOPPED_KIND:
+            log.info("browse stopped after %.1fs", took)
             turn.add_tool_event(name, arguments, "stopped")
-            return
-        log.info("browse finished in %.1fs", time.monotonic() - begun)
-        result = browse_task.result_of(answer)
-        turn.add_report(answer)
-        turn.add_tool_event(name, arguments, f"{FINISHED}{result.detail or result.speech}")
-        say(OUTCOME.format(text=result.speech), stop)
+        elif isinstance(error, BrowseError):
+            log.warning("browse ended after %.1fs: %s", took, error)
+            turn.add_tool_event(name, arguments, "declined" if outcome == browse_task.DECLINED else f"failed: {error}")
+            say(SAY.format(text=error.spoken), stop)
+        elif error is not None:
+            log.warning("browse failed after %.1fs: %s", took, type(error).__name__)
+            turn.add_tool_event(name, arguments, f"failed: {type(error).__name__}")
+            say(SAY.format(text=browse_task.FAILED), stop)
+        else:
+            log.info("browse finished in %.1fs", took)
+            result = browse_task.result_of(answer)
+            turn.add_report(answer)
+            turn.add_tool_event(name, arguments, f"{FINISHED}{result.detail or result.speech}")
+            say(OUTCOME.format(text=result.speech), stop)
     finally:
         done()
 
