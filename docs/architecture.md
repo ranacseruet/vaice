@@ -353,8 +353,9 @@ stateDiagram-v2
   LastEnded --> [*]: a new task or New conversation forgets it
 ```
 
-A task cancelled while its agent still returned an answer counts as stopped (decided in `assistant.Assistant._browse_ended`
-under the task lock). The ACP conversation with the agent process (`acp_agent.AcpAgent`), for a Pi agent with its gate
+A task cancelled while its agent still returned an answer or failed counts as stopped (decided in
+`assistant.Assistant._browse_ended` under the task lock before anything is recorded or said, which `assistant._browse`
+follows: no report, `stopped` on the turn, nothing said). The ACP conversation with the agent process (`acp_agent.AcpAgent`), for a Pi agent with its gate
 (if `acp_agent.AcpAgent._connect` fails during setup or `initialize`, it ends the process so no stale connection remains):
 
 ```mermaid

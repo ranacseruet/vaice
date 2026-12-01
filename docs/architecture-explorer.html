@@ -206,7 +206,7 @@ footer { color: var(--muted); font-size: 13px; }
 
 <script type="application/json" id="architecture-data">
 {
-  "as_of": "2026-11-27, the repetition cut also splits sentences within a line (#156)",
+  "as_of": "2026-12-01, a run stopped while its agent answered is recorded as stopped (#165)",
   "repo": "https://github.com/ranacseruet/vaice/blob/main/",
   "layers": [
     {"id": "front", "title": "Front end"},
@@ -649,7 +649,7 @@ footer { color: var(--muted); font-size: 13px; }
        {"lane": "Gradio worker", "text": "Run answers yes; Cancel, expiry, a newer request or New conversation are a no.", "ref": "confirm.Confirmations.answer"},
        {"lane": "ACP loop", "text": "A yes is allow_once. A no is reject_once; _settle resolves queued requests as cancelled and flushes answers, then session/cancel, then BrowseDeclined.", "ref": "acp_agent._Client._decide", "why": "The reject option alone made the model route around the refusal, and cancelling before queued requests drain aborts them silently."},
        {"lane": "agent process", "text": "The prompt ends with end_turn; the answer is the text after the last tool call.", "ref": "acp_agent._Task.answer"},
-       {"lane": "browse thread", "text": "ended(): under the task lock, a cancelled run counts as stopped; the status becomes the last ended task.", "ref": "assistant.Assistant._browse_ended"},
+       {"lane": "browse thread", "text": "ended(): under the task lock, a cancelled run counts as stopped; the status becomes the last ended task. A stopped run ends here: stopped on the turn, no report, nothing said.", "ref": "assistant.Assistant._browse_ended"},
        {"lane": "browse thread", "text": "The whole answer goes on the asking turn as a report; the outcome row starts with finished.", "ref": "conversation.Turn.add_report"},
        {"lane": "browse thread", "text": "Speaks the Summary line through REPORT, after STARTED.", "ref": "browse_task.spoken_summary"}
      ]},

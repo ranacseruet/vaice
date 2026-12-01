@@ -195,7 +195,7 @@ class _BrowseHooks:
 
 def _browse(agent: BrowseAgent, confirmations: Confirmations, turn: Turn, name: str, arguments: str, seconds: float,
             cancelled: threading.Event, status: browse_task.BrowseStatus,
-            say: Callable[..., None], ended: Callable[[str, str], None],
+            say: Callable[..., None], ended: Callable[[str, str], str],
             done: Callable[[], None], epoch: int) -> None:
     """Daemon thread: a `browse` task, started by the reply whose call returned `WORKING`. The agent works for at most
     `seconds`, quietly (`_BrowseHooks`); a new utterance does not stop it. Every end is recorded on the asking turn,
@@ -203,8 +203,10 @@ def _browse(agent: BrowseAgent, confirmations: Confirmations, turn: Turn, name: 
     model's words (`OUTCOME`), a
     refusal or a failure as its fixed sentence, a stop (the Stop button, `stop_browsing`, "New conversation", the app
     ending) quietly. Takes only plain data, never the responder; `ended(outcome, answer)` says how the agent ended (the
-    status, and the responder's last result) as soon as it has, and `done` runs last, whatever happened. The whole
-    answer is also a report on the asking turn (the chat shows it)."""
+    status, and the responder's last result) as soon as it has and returns how the task ended (a stop that came while
+    the agent still answered or failed makes it stopped: recorded so, nothing said, #165), before anything is recorded
+    or said, and `done` runs last, whatever happened.
+    The whole answer is also a report on the asking turn (the chat shows it)."""
 
     def stop() -> bool:
         return cancelled.is_set() or lifecycle.stopping.is_set()
@@ -213,7 +215,7 @@ def _browse(agent: BrowseAgent, confirmations: Confirmations, turn: Turn, name: 
     # history, a question for the model to imitate (#127); the panel shows the step
     hooks = _BrowseHooks(confirmations, lambda request: say(request, stop, record=False), status, stop, epoch)
     begun = time.monotonic()
-    outcome, answer = browse_task.FAILED_KIND, ""
+    outcome, answer, error = browse_task.FAILED_KIND, "", None  # error: what the agent raised, if anything
     try:
         try:
             answer = agent.run(browse_task.goal_of(arguments), stop=stop, on_progress=hooks.progress,
@@ -221,27 +223,32 @@ def _browse(agent: BrowseAgent, confirmations: Confirmations, turn: Turn, name: 
             outcome = browse_task.FINISHED
         except BrowseStopped:
             outcome = browse_task.STOPPED_KIND
-            log.info("browse stopped after %.1fs", time.monotonic() - begun)
-            turn.add_tool_event(name, arguments, "stopped")
-            return
         except BrowseError as exc:  # a refusal too: its sentence is `Okay, I stopped there.`
-            outcome = browse_task.DECLINED if isinstance(exc, BrowseDeclined) else browse_task.FAILED_KIND
-            log.warning("browse ended after %.1fs: %s", time.monotonic() - begun, exc)
-            turn.add_tool_event(name, arguments, "declined" if isinstance(exc, BrowseDeclined) else f"failed: {exc}")
-            say(SAY.format(text=exc.spoken), stop)
-            return
+            outcome, error = browse_task.DECLINED if isinstance(exc, BrowseDeclined) else browse_task.FAILED_KIND, exc
         except Exception as exc:  # noqa: BLE001 - nothing escapes a daemon thread; the agent never raises other things
-            log.warning("browse failed after %.1fs: %s", time.monotonic() - begun, type(exc).__name__)
-            turn.add_tool_event(name, arguments, f"failed: {type(exc).__name__}")
-            say(SAY.format(text=browse_task.FAILED), stop)
-            return
+            error = exc
         finally:
-            ended(outcome, answer)  # the agent is done: not "running" any more, so a new `browse` call is no clash
-        log.info("browse finished in %.1fs", time.monotonic() - begun)
-        result = browse_task.result_of(answer)
-        turn.add_report(answer)
-        turn.add_tool_event(name, arguments, f"{FINISHED}{result.detail or result.speech}")
-        say(OUTCOME.format(text=result.speech), stop)
+            # the agent is done: not "running" any more, so a new `browse` call is no clash; a stop that came meanwhile
+            # makes it stopped, whatever the agent returned or raised, and the turn says what the status says (#165)
+            outcome = ended(outcome, answer)
+        took = time.monotonic() - begun
+        if outcome == browse_task.STOPPED_KIND:
+            log.info("browse stopped after %.1fs", took)
+            turn.add_tool_event(name, arguments, "stopped")
+        elif isinstance(error, BrowseError):
+            log.warning("browse ended after %.1fs: %s", took, error)
+            turn.add_tool_event(name, arguments, "declined" if outcome == browse_task.DECLINED else f"failed: {error}")
+            say(SAY.format(text=error.spoken), stop)
+        elif error is not None:
+            log.warning("browse failed after %.1fs: %s", took, type(error).__name__)
+            turn.add_tool_event(name, arguments, f"failed: {type(error).__name__}")
+            say(SAY.format(text=browse_task.FAILED), stop)
+        else:
+            log.info("browse finished in %.1fs", took)
+            result = browse_task.result_of(answer)
+            turn.add_report(answer)
+            turn.add_tool_event(name, arguments, f"{FINISHED}{result.detail or result.speech}")
+            say(OUTCOME.format(text=result.speech), stop)
     finally:
         done()
 
@@ -439,17 +446,18 @@ class Assistant:
         ).start()
         return True
 
-    def _browse_ended(self, run: _BrowseRun, outcome: str, answer: str) -> None:
-        """The agent of `run` is done. One decision under the task lock, for this run only: a task that was cancelled
-        (the Stop button, `stop_browsing`, the app ending) has been stopped, whatever the agent returned, so a late
-        answer is not kept as the last result; and a run that was replaced, or forgotten by "New conversation", is not
-        the last one at all."""
+    def _browse_ended(self, run: _BrowseRun, outcome: str, answer: str) -> str:
+        """The agent of `run` is done; how the task ended. One decision under the task lock, for this run only: a task
+        that was cancelled (the Stop button, `stop_browsing`, the app ending) has been stopped, whatever the agent
+        returned, so a late answer is not kept as the last result, nor reported or spoken by `_browse`; and a run that
+        was replaced, or forgotten by "New conversation", is not the last one at all."""
         with self._task_lock:
             if run.cancelled.is_set() or lifecycle.stopping.is_set():
                 outcome, answer = browse_task.STOPPED_KIND, ""
             run.status.end(outcome, answer)
             if self._browse is run:
                 self._last_ended = run.status
+        return outcome
 
     def _browse_done(self, run: _BrowseRun) -> None:
         with self._task_lock:
