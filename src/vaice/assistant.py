@@ -364,8 +364,13 @@ class Assistant:
             with self._runs_lock:
                 self._runs.discard(cancel)
             return False
-        threading.Thread(target=self._run_approved, args=(pending, cancel, generation),
-                         name="vaice-approved-run", daemon=True).start()
+        try:
+            threading.Thread(target=self._run_approved, args=(pending, cancel, generation),
+                             name="vaice-approved-run", daemon=True).start()
+        except BaseException:  # nothing will run it: its cancel event must not stay registered
+            with self._runs_lock:
+                self._runs.discard(cancel)
+            raise
         return True
 
     def _run_approved(self, pending: Pending, cancel: threading.Event, generation: int | None) -> None:
