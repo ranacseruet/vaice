@@ -206,7 +206,7 @@ footer { color: var(--muted); font-size: 13px; }
 
 <script type="application/json" id="architecture-data">
 {
-  "as_of": "2026-12-01, a run stopped while its agent answered is recorded as stopped (#165)",
+  "as_of": "2026-12-02, a Run click takes the request and returns; its own thread runs the call (#166)",
   "repo": "https://github.com/ranacseruet/vaice/blob/main/",
   "layers": [
     {"id": "front", "title": "Front end"},
@@ -306,7 +306,8 @@ footer { color: var(--muted); font-size: 13px; }
      "symbols": [
        {"ref": "assistant.Assistant", "what": "Wires skills, Confirmations, the responder and the browser agent."},
        {"ref": "assistant._Executor.__call__", "what": "One tool call: direct_only check, the same-goal guard, prepare, ask or start or run, record."},
-       {"ref": "assistant.Assistant.approve", "what": "Run: take the request by id, run the stored call, record it, speak APPROVED."},
+       {"ref": "assistant.Assistant.approve", "what": "Run: take the request by id and start its run thread; the click returns at once."},
+       {"ref": "assistant.Assistant._run_approved", "what": "Run the stored call, record it on the asking turn, speak APPROVED unless stopped."},
        {"ref": "assistant.Assistant.cancel", "what": "Cancel: take it, record cancelled, say nothing."},
        {"ref": "assistant.Assistant.clear_pending", "what": "New conversation: clear requests, stop a click's run and the browser task, clear the outbox."},
        {"ref": "assistant.Assistant._start_browse", "what": "Register the task, cancel an older one, say STARTED, start the task thread."},
@@ -557,8 +558,11 @@ footer { color: var(--muted); font-size: 13px; }
     {"name": "vaice-realtime-close", "started_by": "realtime._open", "runs": "realtime._close",
      "lifetime": "One per socket, up to CLOSE_TIMEOUT (1 s).",
      "talks": ["nothing waits for it: llama-server never completes the close handshake"]},
-    {"name": "vaice-assistant-speech", "started_by": "assistant.Assistant.approve", "runs": "assistant.Assistant._say",
-     "lifetime": "One per utterance: a Run outcome, a task's STARTED (from _start_browse) or a step's heads-up (from _BrowseHooks.ask).",
+    {"name": "vaice-approved-run", "started_by": "assistant.Assistant.approve", "runs": "assistant.Assistant._run_approved",
+     "lifetime": "One per Run click on a request that is not a browser step, while the call runs (a shell command up to its time limit) and its outcome is spoken.",
+     "talks": ["its cancel event in Assistant._runs: New conversation stops the call", "skills.Skills.run, then Turn.add_tool_event on the asking turn", "Assistant._say: the speech lock, then the outbox with the generation taken at the click"]},
+    {"name": "vaice-assistant-speech", "started_by": "assistant.Assistant._start_browse", "runs": "assistant.Assistant._say",
+     "lifetime": "One per utterance: a task's STARTED (from _start_browse) or a step's heads-up (from _BrowseHooks.ask).",
      "talks": ["the speech lock: one utterance at a time", "Outbox.put and put_marker with the generation taken before the wait"]},
     {"name": "vaice-assistant-browse", "started_by": "assistant.Assistant._start_browse", "runs": "assistant._browse",
      "lifetime": "One per browser task, up to VAICE_BROWSE_SECONDS (600 s).",
@@ -618,17 +622,18 @@ footer { color: var(--muted); font-size: 13px; }
 
     {"id": "run", "title": "A Run click",
      "summary": "A confirm skill runs only from the button, outside any reply, and its outcome is spoken through the outbox.",
-     "lanes": ["Gradio worker", "confirmations", "skills", "speech thread", "outbox", "idle emit"],
+     "lanes": ["Gradio worker", "confirmations", "run thread", "skills", "outbox", "idle emit"],
      "steps": [
        {"lane": "Gradio worker", "text": "Run passes the panel's request id.", "ref": "app.build_stream.settle"},
        {"lane": "Gradio worker", "text": "approve registers a cancel event first, so New conversation cannot miss this run.", "ref": "assistant.Assistant.approve"},
        {"lane": "confirmations", "text": "take(id): atomic and id-bound; a stale or expired id gets nothing.", "ref": "confirm.Confirmations.take"},
+       {"lane": "Gradio worker", "text": "Starts vaice-approved-run and returns: the panel hides at once.", "ref": "assistant.Assistant.approve", "why": "Gradio runs one click of a button at a time: a click that waited for a 30 s command held Run for a browser step asked meanwhile (#166)."},
        {"lane": "skills", "text": "Runs the STORED name and arguments, stoppable by New conversation or exit.", "ref": "skills.Skills.run"},
-       {"lane": "Gradio worker", "text": "Records the result on the asking turn.", "ref": "conversation.Turn.add_tool_event"},
-       {"lane": "speech thread", "text": "Assistant._say with APPROVED, the outbox generation taken at the click; waits for the speech lock.", "ref": "assistant.Assistant._say", "why": "Two speak sessions writing to one outbox interleaved their frames."},
-       {"lane": "speech thread", "text": "realtime.speak: a text-input session with no tools; each frame is put with that generation.", "ref": "realtime.speak"},
+       {"lane": "run thread", "text": "Records the result on the asking turn.", "ref": "conversation.Turn.add_tool_event"},
+       {"lane": "run thread", "text": "Assistant._say with APPROVED, the outbox generation taken at the click; waits for the speech lock.", "ref": "assistant.Assistant._say", "why": "Two speak sessions writing to one outbox interleaved their frames."},
+       {"lane": "run thread", "text": "realtime.speak: a text-input session with no tools; each frame is put with that generation.", "ref": "realtime.speak"},
        {"lane": "outbox", "text": "A put after a clear (the user spoke, New conversation, Stop) is refused and the speech ends.", "ref": "outbox.Outbox.put"},
-       {"lane": "speech thread", "text": "A marker behind the last frame will append the spoken text to the asking turn.", "ref": "outbox.Outbox.put_marker"},
+       {"lane": "run thread", "text": "A marker behind the last frame will append the spoken text to the asking turn.", "ref": "outbox.Outbox.put_marker"},
        {"lane": "idle emit", "text": "While nobody talks, serves the next item only while served audio ends under LEAD_SECONDS ahead.", "ref": "interruptible.InterruptSafeReplyOnPause._serve_outbox", "why": "fastrtc's playback queue is unbounded: unpaced, the marker would record the text long before it played."},
        {"lane": "outbox", "text": "The marker is reached: the outcome sentence joins the turn's text.", "ref": "conversation.Turn.append_assistant_text"}
      ]},
@@ -702,7 +707,7 @@ footer { color: var(--muted); font-size: 13px; }
      "edges": [
        {"from": "start", "to": "current", "label": "Confirmations.ask: the panel shows it on the next tick", "ref": "confirm.Confirmations.ask"},
        {"from": "start", "to": "refused", "label": "ask with a stale epoch (the reply began before New conversation), or a plain ask while a browser step waits (the model reads STEP_WAITING)", "ref": "assistant.STEP_WAITING"},
-       {"from": "current", "to": "ran", "label": "Run: approve takes it by id and runs the stored call, then speaks APPROVED", "ref": "assistant.Assistant.approve"},
+       {"from": "current", "to": "ran", "label": "Run: approve takes it by id; its own thread runs the stored call, then speaks APPROVED", "ref": "assistant.Assistant.approve"},
        {"from": "current", "to": "cancelled", "label": "Cancel: recorded as cancelled, nothing spoken", "ref": "assistant.Assistant.cancel"},
        {"from": "current", "to": "answered", "label": "A browser step: answer resolves its Waiter yes or no", "ref": "confirm.Confirmations.answer"},
        {"from": "current", "to": "expired", "label": "CONFIRM_SECONDS after asking, noticed by current() or take()", "ref": "confirm.Confirmations.current"},

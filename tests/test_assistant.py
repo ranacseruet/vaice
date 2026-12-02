@@ -118,7 +118,9 @@ def tool_events(turn):
 
 
 def speech_over():
-    return not threads_named("vaice-assistant-speech")
+    """No speech outside a reply is still being made: no Run-approved call still running or speaking (it is started
+    before `approve` returns, so this cannot pass before the call ran) and no other utterance."""
+    return not threads_named("vaice-assistant-speech") and not threads_named("vaice-approved-run")
 
 
 def make_skills(ran):
@@ -238,9 +240,9 @@ def test_run_runs_the_call_the_question_named_when_the_question_resolved_it(real
 
     assert resp.pending().arguments == '{"name": "Google Chrome"}'
     assert tool_events(turn) == [("quit_app", WAITING_FOR_CONFIRMATION)]
-    resp.approve(resp.pending().id)
-    assert ran == [{"name": "Google Chrome"}]
+    assert resp.approve(resp.pending().id) is True
     wait_until(speech_over)
+    assert ran == [{"name": "Google Chrome"}]
 
 
 def test_run_runs_the_stored_call_and_the_outcome_is_spoken_through_the_outbox_and_recorded(realtime):
@@ -251,11 +253,11 @@ def test_run_runs_the_stored_call_and_the_outcome_is_spoken_through_the_outbox_a
     drive(resp, turn)
     asked_text = turn.assistant_text
 
-    assert resp.approve(resp.pending().id) == "quit Safari"
+    assert resp.approve(resp.pending().id) is True
 
-    assert ran == [("quit_app", {"name": "Safari"})]  # the stored call, not anything the model says now
-    assert resp.pending() is None
+    assert resp.pending() is None  # taken by the click itself
     wait_until(speech_over)
+    assert ran == [("quit_app", {"name": "Safari"})]  # the stored call, not anything the model says now
     # a session of its own whose input is a text message: no tools, no audio
     assert spoken_requests(server) == [APPROVED.format(text="quit Safari")]
     speaker = sessions(server)[1]
@@ -287,9 +289,10 @@ def test_a_stale_or_second_click_runs_nothing(realtime):
     drive(resp)
     pending = resp.pending()
 
-    assert resp.approve("an-old-panels-id") is None and ran == []
-    assert resp.approve(pending.id) == "quit Safari"
-    assert resp.approve(pending.id) is None  # settled once
+    assert resp.approve("an-old-panels-id") is False and ran == []
+    assert resp.approve(pending.id) is True
+    assert resp.approve(pending.id) is False  # settled once
+    wait_until(speech_over)
     assert len(ran) == 1
 
 
@@ -319,7 +322,7 @@ def test_new_conversation_drops_a_waiting_request_and_what_was_queued_to_be_said
     resp.clear_pending()
 
     assert resp.pending() is None and len(resp.outbox) == 0
-    assert resp.approve(pending.id) is None and ran == []  # the old panel's button settles nothing
+    assert resp.approve(pending.id) is False and ran == []  # the old panel's button settles nothing
 
 
 def test_a_run_without_an_outbox_still_runs_and_records_but_speaks_nothing(realtime):
@@ -329,10 +332,10 @@ def test_a_run_without_an_outbox_still_runs_and_records_but_speaks_nothing(realt
     turn = Turn()
     drive(resp, turn)
 
-    assert resp.approve(resp.pending().id) == "quit Safari"
+    assert resp.approve(resp.pending().id) is True
 
+    wait_until(speech_over)  # the run thread speaks anyway and finds no outbox
     assert ran and ("quit_app", "quit Safari") in tool_events(turn)
-    wait_until(speech_over)  # the speech thread starts anyway and finds no outbox; it may not have ended yet (#146)
     assert len(sessions(server)) == 1
 
 
@@ -350,16 +353,51 @@ def test_new_conversation_stops_a_run_a_click_started_and_a_stopped_run_is_not_r
     server = realtime(reply=calls_then_speech(QUIT))
     resp = assistant_over(server, skills)
     drive(resp)
-    clicked = threading.Thread(target=resp.approve, args=(resp.pending().id,), daemon=True)
-    clicked.start()
+    assert resp.approve(resp.pending().id) is True
     assert started.wait(3)
 
     resp.clear_pending()  # "New conversation" while the run is in flight
     release.set()
-    clicked.join(5)
+    wait_until(speech_over)
 
-    assert not clicked.is_alive() and speech_over() and len(sessions(server)) == 1
+    assert len(sessions(server)) == 1  # nothing was spoken
 
+
+
+def test_a_run_click_returns_at_once_and_a_newer_request_is_approvable_while_the_first_still_runs(realtime):
+    """#166: the click must not wait for the call. Gradio runs one click of a button at a time, so a click that ran a
+    30 s command held Run for everything asked meanwhile (a browser step), then hid the newer panel when it returned."""
+    release = threading.Event()
+    started = []
+
+    def quit_run(args, stop):
+        started.append(args)
+        release.wait(5)
+        return SkillResult("quit Safari")
+
+    skills = Skills([Skill("quit_app", "Quit an app.", {"type": "object", "properties": {"name": {"type": "string"}}},
+                           lambda args: quit_run(args, lambda: False), kind="confirm",
+                           ask=lambda args: "Shall I quit?", run_stoppable=quit_run)])
+    server = realtime(reply=calls_then_speech(QUIT))
+    resp = assistant_over(server, skills)
+    turn = Turn()
+    drive(resp, turn)
+    try:
+        clicked = threading.Thread(target=resp.approve, args=(resp.pending().id,), daemon=True)
+        clicked.start()
+        clicked.join(1)
+        assert not clicked.is_alive()  # the click returned while the call still runs
+        wait_until(lambda: len(started) == 1)
+
+        server.reply_scripts[:] = calls_then_speech(QUIT)  # asked again while the first call runs
+        server._replies_played = 0
+        drive(resp, turn)
+        assert resp.approve(resp.pending().id) is True
+        wait_until(lambda: len(started) == 2)  # the newer request ran although the first has not finished
+    finally:
+        release.set()
+    wait_until(speech_over)
+    assert [event for event in tool_events(turn) if event[1] == "quit Safari"] == [("quit_app", "quit Safari")] * 2
 
 # -- remember: refused after another skill in the same reply, and the notes in the prompt
 
@@ -438,8 +476,8 @@ def test_forget_everything_asks_and_only_the_run_button_erases_while_new_convers
     server._replies_played = 0
     drive(resp)
     resp.approve(resp.pending().id)
-    assert memory.notes() == []
     wait_until(speech_over)
+    assert memory.notes() == []
 
 
 def test_the_default_skills_have_the_memory_skills_only_with_memory_on():
@@ -747,7 +785,7 @@ def test_a_confirm_call_while_a_step_waits_is_refused_and_the_step_and_its_task_
     assert s.resp.pending() is step and s.resp.browsing() and s.agent.approved is None
     assert memory.notes() == ["The user parks on level three."]
 
-    assert s.resp.approve(step.id) == "go ahead"  # the step is still answerable, and the task goes on
+    assert s.resp.approve(step.id)  is True  # the step is still answerable, and the task goes on
     wait_until(browse_over)
     assert s.agent.approved is True and ("browse", "declined") not in tool_events(s.turn)
 
@@ -760,11 +798,11 @@ def test_run_is_the_yes_to_a_step_and_cancel_the_no_and_neither_runs_a_skill(rea
     wait_until(lambda: s.resp.pending() is not None)
     pending = s.resp.pending()
 
-    assert s.resp.approve(pending.id) == "go ahead"
+    assert s.resp.approve(pending.id)  is True
     wait_until(browse_over)
 
     assert s.agent.approved is True and s.resp.pending() is None
-    assert s.resp.approve(pending.id) is None  # settled once
+    assert s.resp.approve(pending.id) is False  # settled once
 
     t = browsing(realtime, asks_then_answers)
     wait_until(lambda: t.resp.pending() is not None)
@@ -1176,7 +1214,7 @@ def test_without_an_outbox_the_task_still_runs_and_records_and_a_step_is_answera
     s = browsing(realtime, asks_then_answers, outbox=False)
     wait_until(lambda: s.resp.pending() is not None)
 
-    assert s.resp.approve(s.resp.pending().id) == "go ahead"
+    assert s.resp.approve(s.resp.pending().id)  is True
     wait_until(browse_over)
 
     assert ("browse", FINISHED) in tool_events(s.turn)
@@ -1191,7 +1229,7 @@ def test_a_click_cannot_answer_a_step_twice(realtime):
 
     results = [s.resp.approve(pending.id), s.resp.approve(pending.id)]
 
-    assert results.count("go ahead") == 1 and results.count(None) == 1
+    assert results.count(True) == 1 and results.count(False) == 1
     wait_until(browse_over)
 
 
