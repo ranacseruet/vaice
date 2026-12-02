@@ -445,6 +445,9 @@ flowchart TB
   rt -->|"hands over the socket"| cl
   asr -->|"Turn.set_user_text, history waits on it"| fw
   rt -->|"MCP call submitted, polls stop"| mc
+  ar -->|"MCP click call submitted, polls stop"| mc
+  rt -->|"Assistant._start_browse says STARTED"| sp
+  wk -->|"_BrowseHooks.ask says the heads-up"| sp
   rt -->|"Confirmations.ask"| gw
   rt -->|"Assistant._start_browse"| br
   gw -->|"approve takes the request, then starts"| ar

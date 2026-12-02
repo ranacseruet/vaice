@@ -18,9 +18,9 @@ reply (see `memory.py`).
 
 Servers run in one asyncio loop on a daemon thread (`vaice-mcp`): each server's client is entered inside a task of
 its own that lives until `close()`, because the SDK's cancel scopes must be entered and left by the same task. A
-skill call comes from a reply's thread (or a Gradio worker, for a click), submits the call to that loop and polls
-`stop()` and the deadline every `POLL_SECONDS`, like `shell.py`. The `mcp` package is the optional `mcp` extra and
-is imported only here, only when `VAICE_MCP_CONFIG` is set.
+skill call comes from a reply's thread (or `vaice-approved-run`, for a Run click), submits the call to that loop
+and polls `stop()` and the deadline every `POLL_SECONDS`, like `shell.py`. The `mcp` package is the optional `mcp`
+extra and is imported only here, only when `VAICE_MCP_CONFIG` is set.
 """
 import asyncio
 import atexit

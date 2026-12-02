@@ -363,7 +363,6 @@ def test_new_conversation_stops_a_run_a_click_started_and_a_stopped_run_is_not_r
     assert len(sessions(server)) == 1  # nothing was spoken
 
 
-
 def test_a_run_click_returns_at_once_and_a_newer_request_is_approvable_while_the_first_still_runs(realtime):
     """#166: the click must not wait for the call. Gradio runs one click of a button at a time, so a click that ran a
     30 s command held Run for everything asked meanwhile (a browser step), then hid the newer panel when it returned."""
@@ -398,6 +397,7 @@ def test_a_run_click_returns_at_once_and_a_newer_request_is_approvable_while_the
         release.set()
     wait_until(speech_over)
     assert [event for event in tool_events(turn) if event[1] == "quit Safari"] == [("quit_app", "quit Safari")] * 2
+
 
 # -- remember: refused after another skill in the same reply, and the notes in the prompt
 
@@ -785,7 +785,7 @@ def test_a_confirm_call_while_a_step_waits_is_refused_and_the_step_and_its_task_
     assert s.resp.pending() is step and s.resp.browsing() and s.agent.approved is None
     assert memory.notes() == ["The user parks on level three."]
 
-    assert s.resp.approve(step.id)  is True  # the step is still answerable, and the task goes on
+    assert s.resp.approve(step.id) is True  # the step is still answerable, and the task goes on
     wait_until(browse_over)
     assert s.agent.approved is True and ("browse", "declined") not in tool_events(s.turn)
 
@@ -798,7 +798,7 @@ def test_run_is_the_yes_to_a_step_and_cancel_the_no_and_neither_runs_a_skill(rea
     wait_until(lambda: s.resp.pending() is not None)
     pending = s.resp.pending()
 
-    assert s.resp.approve(pending.id)  is True
+    assert s.resp.approve(pending.id) is True
     wait_until(browse_over)
 
     assert s.agent.approved is True and s.resp.pending() is None
@@ -1214,7 +1214,7 @@ def test_without_an_outbox_the_task_still_runs_and_records_and_a_step_is_answera
     s = browsing(realtime, asks_then_answers, outbox=False)
     wait_until(lambda: s.resp.pending() is not None)
 
-    assert s.resp.approve(s.resp.pending().id)  is True
+    assert s.resp.approve(s.resp.pending().id) is True
     wait_until(browse_over)
 
     assert ("browse", FINISHED) in tool_events(s.turn)
