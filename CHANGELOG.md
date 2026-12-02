@@ -96,6 +96,12 @@ the pull requests (#53 to #126).
   with the screen skill on). Each task's prompt also carries today's date, so "this week" means now.
 
 ### Fixed
+- A **Run** click no longer waits for the call it approved: it takes the request and returns, and the call runs and
+  its outcome is spoken on a thread of its own (`vaice-approved-run`). Gradio runs one click of a button at a time, so
+  a click that ran a long shell command (up to 30 s) used to hold **Run** for anything asked meanwhile, such as a
+  browser step, and then hid that newer panel when it returned. Two approved calls can now run at the same time. As
+  before, an outcome is not spoken once you have spoken since its click (it is still in *Tool activity*), so of two
+  requests you approve in turn only the later one's outcome is heard (#166).
 - A browser task stopped (**Stop**, `stop_browsing`, exit) just as its agent returned an answer or failed no longer
   puts that answer in the chat, `finished:`, `declined` or `failed:` in *Tool activity* or the outcome in speech while
   `browser_status` says it was stopped: the turn records `stopped`, like the status. A declined or failed task also

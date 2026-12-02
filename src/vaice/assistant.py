@@ -333,33 +333,50 @@ class Assistant:
         with self._speech_lock:
             speak(self._url, self._timeout, self._max_output_tokens, self._outbox, turn, request, stop, generation)
 
-    # The UI's side of a confirmation. These run on the caller's thread (a Gradio worker), not on a reply's: there is
-    # no reply in flight to carry audio, so the outcome of a Run click is spoken on a daemon thread of its own,
-    # through the outbox, and it also lands on the asking turn's tool events, which the Tool activity panel shows.
+    # The UI's side of a confirmation. These run on the caller's thread (a Gradio worker), not on a reply's, and they
+    # return at once: a Run click takes the request there, then runs it on a daemon thread of its own, which records the
+    # result on the asking turn (the Tool activity panel shows it) and speaks the outcome through the outbox (there is
+    # no reply in flight to carry audio). A long command must not hold the click: Gradio runs one click of a button at
+    # a time, so Run on a browser step asked meanwhile would wait for it (#166).
 
     def pending(self) -> Pending | None:
         """The request waiting for the user, if any."""
         return self._confirmations.current()
 
-    def approve(self, pending_id: str) -> str | None:
-        """Run the request `pending_id` names, if it is still the current one; its result text, else None.
+    def approve(self, pending_id: str) -> bool:
+        """Settle the request `pending_id` names with a yes, if it is still the current one; whether it did.
 
-        A skill that can be stopped (a shell command) runs for as long as it takes on this thread, which is a
-        Gradio worker's: "New conversation" (`clear_pending`) or the app ending stops it; otherwise only the
-        skill's own time limit does. The outcome is spoken afterwards, unless the user spoke, started a new
-        conversation or stopped it meanwhile (a clear of the outbox since the click began)."""
+        A browser step is answered here. Any other request is taken here (a second click finds nothing) and run on a
+        `vaice-approved-run` thread: a skill that can be stopped (a shell command) runs for as long as it takes there,
+        until "New conversation" (`clear_pending`), the app ending or the skill's own time limit stops it. The outcome
+        is spoken afterwards, unless the user spoke, started a new conversation or stopped it meanwhile (a clear of the
+        outbox since the click)."""
         current = self._confirmations.current()
         if current is not None and current.id == pending_id and current.waiter is not None:
             # a step of the running browser task: nothing to run, the click is its yes (a no is `cancel`)
-            return "go ahead" if self._confirmations.answer(pending_id, True) is not None else None
+            return self._confirmations.answer(pending_id, True) is not None
         generation = self._outbox.generation if self._outbox is not None else None
         cancel = threading.Event()
         with self._runs_lock:  # before `take`, so a "New conversation" in between cannot miss this run
             self._runs.add(cancel)
+        pending = self._confirmations.take(pending_id)
+        if pending is None:
+            with self._runs_lock:
+                self._runs.discard(cancel)
+            return False
         try:
-            pending = self._confirmations.take(pending_id)
-            if pending is None:
-                return None
+            threading.Thread(target=self._run_approved, args=(pending, cancel, generation),
+                             name="vaice-approved-run", daemon=True).start()
+        except BaseException:  # nothing will run it: its cancel event must not stay registered
+            with self._runs_lock:
+                self._runs.discard(cancel)
+            raise
+        return True
+
+    def _run_approved(self, pending: Pending, cancel: threading.Event, generation: int | None) -> None:
+        """Run what a Run click took (`approve`), record it on the asking turn, then speak the outcome unless the run
+        was stopped. `cancel` leaves `_runs` when the run ends, so "New conversation" reaches it until then."""
+        try:
             result = self.skills.run(pending.name, pending.arguments,
                                      lambda: cancel.is_set() or lifecycle.stopping.is_set())
             pending.turn.add_tool_event(pending.name, pending.arguments, result.detail or result.speech)
@@ -368,10 +385,7 @@ class Assistant:
             with self._runs_lock:
                 self._runs.discard(cancel)
         if not stopped:
-            threading.Thread(target=self._say, args=(pending.turn, APPROVED.format(text=result.speech),
-                                                     lifecycle.stopping.is_set, generation),
-                             name="vaice-assistant-speech", daemon=True).start()
-        return result.speech
+            self._say(pending.turn, APPROVED.format(text=result.speech), lifecycle.stopping.is_set, generation)
 
     def cancel(self, pending_id: str) -> None:
         pending = self._confirmations.take(pending_id)

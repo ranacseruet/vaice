@@ -67,6 +67,8 @@ Run button settles it**; nothing is decided by voice:
 - **Run** executes the stored call (never what the model says afterwards), records the result on the turn that asked,
   and a fresh realtime session speaks the outcome in a sentence or two while no reply is in flight. The spoken text is
   added to the same chat bubble when its audio plays. **Cancel** records `cancelled` and says nothing.
+- The panel hides as soon as you click **Run**, while the call runs in the background: a long command does not
+  hold the buttons, so a request that arrives meanwhile (a browser step) can be answered at once.
 - A request expires 60 seconds after it was made, and *New conversation* drops it. A panel left on screen cannot
   approve a newer request: the buttons pass the id of the request they showed.
 - While a browser task's step waits for **Run**, a new request is not asked: the model is told a step is waiting and

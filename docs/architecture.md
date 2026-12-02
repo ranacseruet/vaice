@@ -259,7 +259,7 @@ The life of one `confirm.Pending`. Every way out other than an answer is a no to
 stateDiagram-v2
   [*] --> Refused: ask with a stale epoch (a reply from before New conversation), or a plain ask while a browser step waits
   [*] --> Current: Confirmations.ask, the panel shows it on the next tick
-  Current --> Ran: Run, Assistant.approve takes it by id and runs the stored call
+  Current --> Ran: Run, Assistant.approve takes it by id, its own thread runs the stored call
   Current --> Cancelled: Cancel, Assistant.cancel takes it
   Current --> Answered: a browser step, Confirmations.answer settles its Waiter
   Current --> Expired: CONFIRM_SECONDS after asking, noticed by current or take
@@ -274,20 +274,22 @@ stateDiagram-v2
   Refused --> [*]
 ```
 
-What a Run click does, across threads:
+What a Run click does, across threads. The click only takes the request and returns: Gradio runs one click of a
+button at a time, so a click that waited for a 30 s command held Run for anything asked meanwhile (#166):
 
 ```mermaid
 sequenceDiagram
   participant G as Gradio worker, Run click
   participant K as Confirmations
+  participant P as vaice-approved-run
   participant S as Skills.run
-  participant P as speech thread
   participant O as Outbox
   participant E as idle emit, fastrtc
+  G->>G: register a cancel event for New conversation, take the outbox generation
   G->>K: take the pending id, atomic, a stale id gets nothing
-  G->>S: run the stored name and arguments, stoppable by New conversation
-  G->>G: Turn.add_tool_event on the asking turn
-  G->>P: start Assistant._say with APPROVED, outbox generation taken now
+  G->>P: start Assistant._run_approved, then the click returns
+  P->>S: run the stored name and arguments, stoppable by New conversation
+  P->>P: Turn.add_tool_event on the asking turn, then Assistant._say with APPROVED
   P->>P: wait for the speech lock, one utterance at a time
   P->>O: realtime.speak: put each frame with that generation
   P->>O: put_marker: Turn.append_assistant_text
@@ -432,7 +434,8 @@ flowchart TB
   rt["vaice-realtime: realtime._converse, one per reply, runs the skills"]
   asr["vaice-realtime-asr: realtime._transcribe_into, one per reply"]
   cl["vaice-realtime-close: realtime._close, one per socket"]
-  sp["vaice-assistant-speech: Assistant._say, one per Run outcome, STARTED or heads-up"]
+  ar["vaice-approved-run: Assistant._run_approved, one per Run click, runs the call, then speaks its outcome"]
+  sp["vaice-assistant-speech: Assistant._say, one per STARTED or heads-up"]
   br["vaice-assistant-browse: assistant._browse, one per browser task"]
   lp["vaice-browse-loop: the ACP asyncio loop, one per agent"]
   wk["vaice-browse-worker: acp_agent._in_thread, one per question or process end"]
@@ -442,9 +445,13 @@ flowchart TB
   rt -->|"hands over the socket"| cl
   asr -->|"Turn.set_user_text, history waits on it"| fw
   rt -->|"MCP call submitted, polls stop"| mc
+  ar -->|"MCP click call submitted, polls stop"| mc
+  rt -->|"Assistant._start_browse says STARTED"| sp
+  wk -->|"_BrowseHooks.ask says the heads-up"| sp
   rt -->|"Confirmations.ask"| gw
   rt -->|"Assistant._start_browse"| br
-  gw -->|"approve runs the skill, then starts"| sp
+  gw -->|"approve takes the request, then starts"| ar
+  ar -->|"Outbox.put under the speech lock"| fw
   sp -->|"Outbox.put under the speech lock"| fw
   br -->|"outcome through Outbox, same lock"| fw
   br -->|"run_coroutine_threadsafe, polls stop and deadline"| lp
